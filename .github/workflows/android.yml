@@ -1,4 +1,4 @@
-name: Build My Documents Android v1.4.0 (arm64-v8a)
+name: Build My Documents Android v1.5.0 (arm64-v8a)
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
         run: |
           rm -rf build_src
           mkdir -p build_src
-          unzip -o My-Documents-arm64-v1.4.0.zip -d build_src
+          unzip -o My-Documents-arm64-v1.5.0.zip -d build_src
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -30,13 +30,16 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Fetch, patch offline/mobile/DOCX rules, and build src/documents
+      - name: Fetch, patch offline/mobile/DOCX/EMF, and build src/documents
         run: |
           rm -rf upstream_everything
           git clone --depth 1 --filter=blob:none --sparse https://github.com/HeyPuter/everything.git upstream_everything
           cd upstream_everything
           git sparse-checkout set src/documents dev
           cd src/documents
+          echo "=== Locate 'Sign in to save' occurrences ==="
+          grep -rn "Sign in to save" src/ || true
+          echo "=============================================="
           python3 - << 'EOF'
           from pathlib import Path
           import re
@@ -129,6 +132,17 @@ jobs:
               1
           ), encoding="utf-8")
 
+          # 6) src/engine/emf-images.js: skip unsupported EMR_STRETCHDIBITS (record 81)
+          emf = Path("src/engine/emf-images.js")
+          etxt = emf.read_text(encoding="utf-8")
+          t_emf = "    else fail(`record ${type}`);"
+          assert t_emf in etxt, "record fail line not found in emf-images.js"
+          emf.write_text(etxt.replace(
+              t_emf,
+              "    else if(type===81){ paint.push(''); }\n    else fail(`record ${type}`);",
+              1
+          ), encoding="utf-8")
+
           print("All patches applied successfully.")
           EOF
           npm install --no-audit --no-fund
@@ -158,5 +172,5 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: My-Documents-arm64-v1.4.0-debug-apk
+          name: My-Documents-arm64-v1.5.0-debug-apk
           path: build_src/app/build/outputs/apk/debug/app-debug.apk
