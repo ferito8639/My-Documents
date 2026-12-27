@@ -1,4 +1,4 @@
-name: Build My Documents Android v1.1.2 (arm64-v8a)
+name: Build My Documents Android v1.2.0 (arm64-v8a)
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
         run: |
           rm -rf build_src
           mkdir -p build_src
-          unzip -o My-Documents-arm64-v1.1.2.zip -d build_src
+          unzip -o My-Documents-arm64-v1.2.0.zip -d build_src
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -31,21 +31,17 @@ jobs:
           node-version: "22"
 
       - name: Fetch and build HeyPuter/everything src/documents
-        continue-on-error: true
         run: |
           rm -rf upstream_everything
           git clone --depth 1 --filter=blob:none --sparse https://github.com/HeyPuter/everything.git upstream_everything
           cd upstream_everything
-          git sparse-checkout set src/documents
-          if [ -f "src/documents/package.json" ]; then
-            cd src/documents
-            npm install --no-audit --no-fund
-            npm run build
-            if [ -d "dist" ] && [ -f "dist/index.html" ]; then
-              rm -rf "$GITHUB_WORKSPACE/build_src/app/src/main/assets/www/"*
-              cp -r dist/* "$GITHUB_WORKSPACE/build_src/app/src/main/assets/www/"
-            fi
-          fi
+          git sparse-checkout set src/documents dev
+          cd src/documents
+          npm install --no-audit --no-fund
+          npm run build
+          test -f dist/index.html
+          rm -rf "$GITHUB_WORKSPACE/build_src/app/src/main/assets/www/"*
+          cp -r dist/* "$GITHUB_WORKSPACE/build_src/app/src/main/assets/www/"
 
       - name: Install Android 16 (API 36) SDK packages
         run: |
@@ -68,5 +64,5 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: My-Documents-arm64-v1.1.2-debug-apk
+          name: My-Documents-arm64-v1.2.0-debug-apk
           path: build_src/app/build/outputs/apk/debug/app-debug.apk
