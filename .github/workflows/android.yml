@@ -1,4 +1,4 @@
-name: Build My Documents Android v1.2.0 (arm64-v8a)
+name: Build My Documents Android v1.3.1 (arm64-v8a)
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
         run: |
           rm -rf build_src
           mkdir -p build_src
-          unzip -o My-Documents-arm64-v1.2.0.zip -d build_src
+          unzip -o My-Documents-arm64-v1.3.1.zip -d build_src
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -30,13 +30,23 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Fetch and build HeyPuter/everything src/documents
+      - name: Fetch, patch images.js, and build HeyPuter/everything src/documents
         run: |
           rm -rf upstream_everything
           git clone --depth 1 --filter=blob:none --sparse https://github.com/HeyPuter/everything.git upstream_everything
           cd upstream_everything
           git sparse-checkout set src/documents dev
           cd src/documents
+          python3 - << 'EOF'
+          from pathlib import Path
+          p = Path("src/engine/images.js")
+          text = p.read_text(encoding="utf-8")
+          target = "  if (image.anchor && image.anchor.wrap !== 'none' && (normalizedRotation(image.rotation) || CROP_SIDES.some(s => image.effectExtent?.[s]))) throw new Error('Text-wrapped pictures with rotation or extra extents are not supported.');"
+          assert target in text, "Target line not found in src/engine/images.js"
+          text = text.replace(target, "  // Patched: allow opening text-wrapped pictures with rotation or effectExtent.", 1)
+          p.write_text(text, encoding="utf-8")
+          print("Patched src/engine/images.js successfully.")
+          EOF
           npm install --no-audit --no-fund
           npm run build
           test -f dist/index.html
@@ -64,5 +74,5 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: My-Documents-arm64-v1.2.0-debug-apk
+          name: My-Documents-arm64-v1.3.1-debug-apk
           path: build_src/app/build/outputs/apk/debug/app-debug.apk
