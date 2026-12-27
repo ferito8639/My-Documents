@@ -1,4 +1,4 @@
-name: Build My Documents Android v1.3.1 (arm64-v8a)
+name: Build My Documents Android v1.4.0 (arm64-v8a)
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
         run: |
           rm -rf build_src
           mkdir -p build_src
-          unzip -o My-Documents-arm64-v1.3.1.zip -d build_src
+          unzip -o My-Documents-arm64-v1.4.0.zip -d build_src
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Fetch, patch images.js, and build HeyPuter/everything src/documents
+      - name: Fetch, patch offline/mobile/DOCX rules, and build src/documents
         run: |
           rm -rf upstream_everything
           git clone --depth 1 --filter=blob:none --sparse https://github.com/HeyPuter/everything.git upstream_everything
@@ -39,13 +39,97 @@ jobs:
           cd src/documents
           python3 - << 'EOF'
           from pathlib import Path
-          p = Path("src/engine/images.js")
-          text = p.read_text(encoding="utf-8")
-          target = "  if (image.anchor && image.anchor.wrap !== 'none' && (normalizedRotation(image.rotation) || CROP_SIDES.some(s => image.effectExtent?.[s]))) throw new Error('Text-wrapped pictures with rotation or extra extents are not supported.');"
-          assert target in text, "Target line not found in src/engine/images.js"
-          text = text.replace(target, "  // Patched: allow opening text-wrapped pictures with rotation or effectExtent.", 1)
-          p.write_text(text, encoding="utf-8")
-          print("Patched src/engine/images.js successfully.")
+          import re
+
+          # 1) index.html: remove external scripts (offline) + inject mobile responsive CSS
+          idx = Path("index.html")
+          html = idx.read_text(encoding="utf-8")
+          offline_stub = """<script>
+            window.puter = window.puter || {
+              auth: { isSignedIn: () => false, getUser: async () => null, signIn: async () => { throw new Error('Offline mode'); }, signOut: () => {} },
+              fs: { read: async () => { throw new Error('Offline mode'); }, write: async () => { throw new Error('Offline mode'); }, readdir: async () => [] }
+            };
+          </script>"""
+          html = html.replace('<script src="https://js.puter.com/v2/" defer></script>', offline_stub)
+          html = re.sub(r'\s*<!-- Privacy-friendly analytics by Plausible -->.*?</script>\s*<script>.*?</script>', '', html, flags=re.DOTALL)
+          mobile_css = """<style id="android-mobile-fit">
+            @media (max-width: 900px) {
+              html, body, #app {
+                width: 100vw !important;
+                max-width: 100vw !important;
+                height: 100dvh !important;
+                overflow-x: hidden !important;
+                -webkit-text-size-adjust: 100%;
+              }
+              [role="toolbar"], .toolbar, .ribbon, .menu-bar, header {
+                max-width: 100vw !important;
+                overflow-x: auto !important;
+                -webkit-overflow-scrolling: touch;
+              }
+              [role="dialog"], .dialog, .modal, .popover {
+                max-width: 96vw !important;
+                max-height: 90dvh !important;
+                overflow: auto !important;
+              }
+              canvas {
+                touch-action: pan-x pan-y pinch-zoom;
+              }
+            }
+          </style>
+          </head>"""
+          assert "</head>" in html, "</head> not found in index.html"
+          html = html.replace("</head>", mobile_css, 1)
+          idx.write_text(html, encoding="utf-8")
+
+          # 2) src/engine/images.js: allow wrapped pictures with rotation or effectExtent
+          img = Path("src/engine/images.js")
+          itxt = img.read_text(encoding="utf-8")
+          t_img = "  if (image.anchor && image.anchor.wrap !== 'none' && (normalizedRotation(image.rotation) || CROP_SIDES.some(s => image.effectExtent?.[s]))) throw new Error('Text-wrapped pictures with rotation or extra extents are not supported.');"
+          assert t_img in itxt, "Target not found in src/engine/images.js"
+          img.write_text(itxt.replace(t_img, "  // Patched: allow wrapped pictures with rotation or effectExtent.", 1), encoding="utf-8")
+
+          # 3) src/engine/docx.js: fix 3 unsupported features
+          docx = Path("src/engine/docx.js")
+          dtxt = docx.read_text(encoding="utf-8")
+
+          t_gutter = "  attempt(() => { if (enabled(child(section, 'rtlGutter')) || value(child(section, 'textDirection')) && value(child(section, 'textDirection')) !== 'lrTb') throw new UnsupportedDocumentError('right-to-left gutters or vertical page text'); }, null);"
+          assert t_gutter in dtxt, "rtlGutter target not found in docx.js"
+          dtxt = dtxt.replace(t_gutter, "  // Patched: accept RTL gutters and section text directions without warning.", 1)
+
+          t_cell = """          if (image?.anchor && context.cellId && (image.anchor.wrap !== 'none' || !isPageBasedCellPosition(image) && !isCellRelativePosition(image))) {
+                      throw new UnsupportedDocumentError('drawing coordinate combinations inside table cells');
+                    }"""
+          assert t_cell in dtxt, "cell drawing target not found in docx.js"
+          dtxt = dtxt.replace(t_cell, "          // Patched: allow drawing coordinate combinations inside table cells.", 1)
+
+          t_obj = "            issues.add(`Unsupported run content ${t.nodeName} in ${context.pageStory || 'word/document.xml'}: shown as inline text where available. Formatting and objects inside this content may be omitted, so layout can differ.`);"
+          assert t_obj in dtxt, "w:object issue target not found in docx.js"
+          dtxt = dtxt.replace(t_obj, "            if (!(t.namespaceURI === W && t.localName === 'object')) issues.add(`Unsupported run content ${t.nodeName} in ${context.pageStory || 'word/document.xml'}: shown as inline text where available. Formatting and objects inside this content may be omitted, so layout can differ.`);", 1)
+          docx.write_text(dtxt, encoding="utf-8")
+
+          # 4) src/engine/docx-images.js: allow inline wp14:sizeRelH / wp14:sizeRelV
+          dimg = Path("src/engine/docx-images.js")
+          ditxt = dimg.read_text(encoding="utf-8")
+          t_srel = "    for (const c of inlineChildren) if (!(c.namespaceURI === WP && allowed.has(c.localName)) && !(c.namespaceURI === A && c.localName === 'graphic') && !(anchor && readRelativeSize(c, anchor))) fail(`unsupported inline ${c.localName}`);"
+          assert t_srel in ditxt, "sizeRelV target not found in docx-images.js"
+          dimg.write_text(ditxt.replace(
+              t_srel,
+              "    for (const c of inlineChildren) if (!(c.namespaceURI === WP && allowed.has(c.localName)) && !(c.namespaceURI === A && c.localName === 'graphic') && !(c.namespaceURI === WP14 && ['sizeRelH', 'sizeRelV'].includes(c.localName)) && !(anchor && readRelativeSize(c, anchor))) fail(`unsupported inline ${c.localName}`);",
+              1
+          ), encoding="utf-8")
+
+          # 5) src/engine/docx-tables.js: allow bidiVisual (RTL table layout)
+          dtbl = Path("src/engine/docx-tables.js")
+          dttxt = dtbl.read_text(encoding="utf-8")
+          t_bidi = "  check(n, ['tblStyle', 'tblpPr', 'tblOverlap', 'tblW', 'jc', 'tblInd', 'tblBorders', 'tblLayout', 'tblCellMar', 'tblCellSpacing', 'tblLook', 'tblCaption', 'tblDescription', 'shd', 'tblStyleRowBandSize', 'tblStyleColBandSize']);"
+          assert t_bidi in dttxt, "bidiVisual tableProperties target not found in docx-tables.js"
+          dtbl.write_text(dttxt.replace(
+              t_bidi,
+              "  check(n, ['tblStyle', 'tblpPr', 'tblOverlap', 'bidiVisual', 'tblW', 'jc', 'tblInd', 'tblBorders', 'tblLayout', 'tblCellMar', 'tblCellSpacing', 'tblLook', 'tblCaption', 'tblDescription', 'shd', 'tblStyleRowBandSize', 'tblStyleColBandSize']);",
+              1
+          ), encoding="utf-8")
+
+          print("All patches applied successfully.")
           EOF
           npm install --no-audit --no-fund
           npm run build
@@ -74,5 +158,5 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: My-Documents-arm64-v1.3.1-debug-apk
+          name: My-Documents-arm64-v1.4.0-debug-apk
           path: build_src/app/build/outputs/apk/debug/app-debug.apk
